@@ -11,55 +11,12 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision = '001_add_new_tables_and_columns'
-down_revision = None
+down_revision = '699cedaf5795'
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
-    # ── Create new ENUMs (safe: create if not exists) ────────────────────────
-    op.execute("""
-        DO $$ BEGIN
-            CREATE TYPE clipboard_content_type_enum AS ENUM ('text','image','file','url','code','email');
-        EXCEPTION WHEN duplicate_object THEN NULL;
-        END $$;
-    """)
-
-    op.execute("""
-        DO $$ BEGIN
-            CREATE TYPE clipboard_owner_type_enum AS ENUM ('user','team');
-        EXCEPTION WHEN duplicate_object THEN NULL;
-        END $$;
-    """)
-
-    op.execute("""
-        DO $$ BEGIN
-            CREATE TYPE device_platform_enum AS ENUM ('ios','android','windows','linux','macos','web');
-        EXCEPTION WHEN duplicate_object THEN NULL;
-        END $$;
-    """)
-
-    op.execute("""
-        DO $$ BEGIN
-            CREATE TYPE shared_item_permission_enum AS ENUM ('read','write');
-        EXCEPTION WHEN duplicate_object THEN NULL;
-        END $$;
-    """)
-
-    op.execute("""
-        DO $$ BEGIN
-            CREATE TYPE sync_event_type_enum AS ENUM ('create','update','delete','sync');
-        EXCEPTION WHEN duplicate_object THEN NULL;
-        END $$;
-    """)
-
-    op.execute("""
-        DO $$ BEGIN
-            CREATE TYPE sync_event_status_enum AS ENUM ('pending','completed','failed');
-        EXCEPTION WHEN duplicate_object THEN NULL;
-        END $$;
-    """)
-
     # ── folders table ────────────────────────────────────────────────────────
     op.create_table(
         'folders',

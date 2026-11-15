@@ -90,8 +90,8 @@ uv venv
 # Linux/macOS:
 source .venv/bin/activate
 
-# Install requirements
-uv pip install -r requirements.txt
+# Install the locked dependencies, including the dev/test tools
+uv sync --extra dev
 ```
 
 ### 3. Run Database Migrations
@@ -111,14 +111,86 @@ The server will start at `http://127.0.0.1:8001`. Interactive API docs will be a
 
 ---
 
-## 🧪 Testing the API
+## 🧪 Tests
 
-A test integration script `test_clipboard.py` is included to automatically verify user registration, JWT generation, and clipboard save routes.
+The test suite runs the real application against an in-memory SQLite
+database — no server, PostgreSQL or network is needed, and it can never touch
+the database configured in `.env`.
 
-To run the automated tests against your local server:
 ```bash
-# Make sure the Uvicorn server is running on port 8001
-.venv\Scripts\python test_clipboard.py
+uv run pytest                 # full suite
+uv run pytest --cov           # with a coverage report
+uv run ruff check .           # lint
+```
+
+CI (`.github/workflows/ci.yml`) runs the same commands on every push and pull
+request, plus a job that applies the Alembic migrations to a real PostgreSQL
+and checks that they match the models.
+
+---
+
+## 🚢 Running in Production
+
+```bash
+docker build -t cloud-clipboard-api .
+docker run --env-file .env -p 8000:8000 cloud-clipboard-api
+```
+
+The container runs `alembic upgrade head` and then starts the API as a
+non-root user. `docker compose up --build` starts a complete local stack
+(API + PostgreSQL + Redis) for development.
+
+With `APP_ENV=production` the API **refuses to start** unless the
+configuration is safe:
+
+| Setting | Requirement |
+| --- | --- |
+| `SECRET_KEY` | random, at least 32 characters |
+| `AUTO_ACTIVATE_USERS` | `false` (email verification enforced) |
+| `CORS_ORIGINS` | explicit origin list, not `*` |
+| `SMTP_HOST` | set (codes are emailed, never just logged) |
+
+Also in production: the schema is managed only by Alembic, `/docs` is
+disabled, and `Strict-Transport-Security` is sent.
+
+Operational notes:
+
+- **Health checks** — `GET /health/live` (process is up) and `GET /health`
+  (database reachable; answers `503` when it is not).
+- **Behind a proxy / load balancer** — set `FORWARDED_ALLOW_IPS` to the
+  proxy's address so rate limiting sees real client IPs, and terminate TLS
+  there.
+- **Rate limiting** — set `REDIS_URL` so limits are shared between instances.
+- **Single process** — real-time WebSocket fan-out is held in process memory.
+  Run one API process until a shared pub/sub is added.
+- **File uploads** — `POST /clipboard/files` answers `501`; no object storage
+  is wired in yet.
+
+---
+
+## 🔑 Sessions
+
+- Every login creates its own **session**, so an account can be signed in on
+  several devices at once. `POST /auth/logout` ends only the current device's
+  session; `POST /auth/logout-all` ends all of them.
+  `GET /auth/sessions` lists them and `DELETE /auth/sessions/{id}` revokes one.
+- **Refresh tokens rotate.** `POST /auth/refresh` returns a new `access_token`
+  **and** a new `refresh_token`; the old refresh token stops working. Replaying
+  an already-used refresh token revokes that session.
+- When email verification is on, `POST /auth/register` returns
+  `"is_verified": false` and `null` tokens. The client calls `/auth/verify`
+  with the emailed code and then `/auth/login`. Logging in before verifying
+  returns `403` with `error.code = "EMAIL_NOT_VERIFIED"`.
+- Changing or resetting the password ends every session of the account.
+
+All errors share one shape; `detail` mirrors `error.message`:
+
+```json
+{
+  "success": false,
+  "error": { "code": "NOT_FOUND", "message": "Clipboard item not found", "request_id": "…" },
+  "detail": "Clipboard item not found"
+}
 ```
 
 ---
@@ -280,6 +352,6 @@ These endpoints manage items pushed to or pulled from the cloud clipboard.
 
 - **Zero Passlib Dependency**: Mitigates Python 3.12+ crash loops by replacing deprecated `passlib` with native `bcrypt` wrappers.
 - **One-Way Hash**: Passwords are securely salted and hashed before storing.
-- **Stateless Auth**: Validates client access strictly via custom cryptographically-signed JWT keys.
+- **Revocable Sessions**: Signed JWTs are tied to a server-side session row, so logout, password changes and a stolen-token replay revoke access immediately. Refresh tokens and emailed codes are stored only as hashes.
 - **User Identity in JWT**: The user's UUID is stored in the token `sub` claim. Clipboard endpoints extract the caller's identity from the token — `user_id` is never sent in request bodies or exposed in responses.
 - **Variable Protection**: Prevents credential leaks by utilizing standard strict `.gitignore` patterns.

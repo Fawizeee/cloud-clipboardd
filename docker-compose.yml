@@ -1,0 +1,53 @@
+# Local development stack: API + PostgreSQL + Redis.
+#
+#   docker compose up --build
+#
+# This file is for development only. It uses throwaway credentials and
+# APP_ENV=development; a production deployment must supply its own secrets
+# (see .env.example) and will refuse to start with these values.
+
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/cloud_clipboard
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: dev_secret_key_change_me_in_prod
+      AUTO_ACTIVATE_USERS: "true"
+      CORS_ORIGINS: "*"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: cloud_clipboard
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:

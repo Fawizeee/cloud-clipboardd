@@ -1,11 +1,12 @@
 """
 WebSocket Route
 ===============
-WS /api/v1/ws?token=<access_token>
+WS /api/v1/ws
 
-Clients authenticate via query-parameter token (Bearer header is not available
-over native WebSocket). Once connected they can send event messages and receive
-real-time clipboard updates broadcast by the server.
+Authentication: send the access token either as an ``Authorization: Bearer``
+header (preferred — native clients can set headers, and the token stays out
+of URLs and access logs) or as ``?token=<access_token>`` for browser clients
+that cannot set headers.
 
 Supported client → server events
 ---------------------------------
@@ -14,182 +15,184 @@ sync_request      — client wants items since a given timestamp
 
 Server → client events
 -----------------------
-connected             — connection confirmation with device_id
-clipboard_updated     — a new/updated item from another device
+connected             — connection confirmation
+clipboard_updated     — a new item (from any device, REST or WebSocket)
+clipboard_deleted     — an item was deleted
+device_count          — number of this user's connected devices changed
 sync_response         — response to a sync_request
 error                 — error feedback for a bad message
+
+An unauthenticated connection is accepted and immediately closed with code
+4001, so clients can tell "bad token" apart from a network failure.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import datetime
+import logging
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, Depends
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
-from api.v1.websocket.manager import manager
-from core.security import decode_token
-from db.session import get_db
-from db.models.user import User
-from db.models.clipboard import ClipboardItem
-from services.clipboard_service import create_clipboard_item
+from api.v1.websocket.manager import WS_CLOSE_UNAUTHORIZED, manager
+from core.datetime_utils import ensure_utc, utcnow
+from db.models.user_session import UserSession
+from db.session import session_scope
 from schemas.clipboard import SaveClipboardRequest
+from services import clipboard_service
+from services.auth_service import authenticate_access_token
+
+logger = logging.getLogger("cloud_clipboard")
 
 router = APIRouter(tags=["websocket"])
 
+_EPOCH = datetime.fromtimestamp(0, tz=timezone.utc)
 
-def _get_user_from_token(token: str, db: Session) -> User | None:
-    """Validate a JWT access token and return the corresponding User, or None."""
-    payload = decode_token(token)
-    if not payload or payload.get("type") != "access":
-        return None
-    user_id = payload.get("sub")
-    if not user_id:
-        return None
-    return (
-        db.query(User)
-        .filter(User.id == user_id, User.is_deleted == False)  # noqa: E712
-        .first()
-    )
 
+# ── Blocking helpers (run in the threadpool, each with its own short session) ─
+
+def _authenticate(token: str) -> Optional[tuple[str, str]]:
+    """Return (user_id, session_id) for a valid access token of an active user."""
+    with session_scope() as db:
+        context = authenticate_access_token(db, token)
+        if context is None or not context.user.is_active:
+            return None
+        return str(context.user.id), str(context.session.id)
+
+
+def _session_is_live(session_id: str) -> bool:
+    with session_scope() as db:
+        return (
+            db.query(UserSession.id)
+            .filter(UserSession.id == uuid.UUID(session_id), UserSession.expires_at > utcnow())
+            .first()
+            is not None
+        )
+
+
+def _save_item(user_id: str, req: SaveClipboardRequest) -> dict:
+    with session_scope() as db:
+        saved = clipboard_service.create_clipboard_item_for_user_id(db, user_id, req)
+        return clipboard_service.item_event_payload(saved, req.source_device_name)
+
+
+def _items_since(user_id: str, since: datetime) -> list[dict]:
+    with session_scope() as db:
+        return clipboard_service.items_updated_since(db, user_id, since, limit=100)
+
+
+def _extract_token(websocket: WebSocket, query_token: Optional[str]) -> Optional[str]:
+    header = websocket.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        return header[7:].strip() or None
+    return query_token
+
+
+async def _send(websocket: WebSocket, event: str, data: dict) -> None:
+    await websocket.send_text(json.dumps({"event": event, "data": data}, default=str))
+
+
+# ── Endpoint ──────────────────────────────────────────────────────────────────
 
 @router.websocket("/ws")
 async def websocket_endpoint(
     websocket: WebSocket,
-    token: str = Query(..., description="JWT access token for authentication"),
-    db: Session = Depends(get_db),
+    token: Optional[str] = Query(None, description="JWT access token (fallback when headers cannot be set)"),
 ):
-    """
-    Authenticated WebSocket endpoint.
+    """Authenticated WebSocket endpoint for real-time clipboard sync."""
+    await websocket.accept()
 
-    The client connects with ?token=<access_token> in the query string.
-    After JWT validation the connection is accepted and the user is registered
-    in the ConnectionManager so the server can push real-time events to all
-    of their active devices.
-    """
-    user = _get_user_from_token(token, db)
-    if not user:
-        await websocket.close(code=4001, reason="Unauthorized: invalid or expired token")
+    access_token = _extract_token(websocket, token)
+    identity = await run_in_threadpool(_authenticate, access_token) if access_token else None
+    if identity is None:
+        await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Unauthorized: invalid or expired token")
         return
 
-    user_id = str(user.id)
-    await manager.connect(websocket, user_id)
-
-    # Confirm connection
-    await websocket.send_text(
-        json.dumps({
-            "event": "connected",
-            "data": {
-                "user_id": user_id,
-                "message": "WebSocket connection established",
-                "server_time": datetime.utcnow().isoformat(),
-                "active_connections": manager.active_connection_count,
-            },
-        })
-    )
+    user_id, session_id = identity
+    manager.register(websocket, user_id, session_id)
 
     try:
+        await _send(websocket, "connected", {
+            "user_id": user_id,
+            "message": "WebSocket connection established",
+            "server_time": utcnow().isoformat(),
+        })
+        await manager.broadcast_device_count(user_id)
+
         while True:
             raw = await websocket.receive_text()
 
             try:
                 message = json.loads(raw)
             except json.JSONDecodeError:
-                await websocket.send_text(
-                    json.dumps({"event": "error", "data": {"message": "Invalid JSON"}})
-                )
+                await _send(websocket, "error", {"message": "Invalid JSON"})
                 continue
 
+            if not isinstance(message, dict):
+                await _send(websocket, "error", {"message": "Message must be a JSON object"})
+                continue
+
+            # The session may have been revoked (logout, password change)
+            # since the socket was opened.
+            if not await run_in_threadpool(_session_is_live, session_id):
+                await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Session revoked")
+                break
+
             event = message.get("event")
-            data = message.get("data", {})
+            data = message.get("data") or {}
+            if not isinstance(data, dict):
+                await _send(websocket, "error", {"message": "'data' must be an object"})
+                continue
 
             # ── clipboard_update ─────────────────────────────────────────────
             if event == "clipboard_update":
-                content = data.get("content", "")
-                content_type = data.get("content_type", "text")
-                source_device_name = data.get("source_device_name")
-
                 try:
                     req = SaveClipboardRequest(
-                        content=content,
-                        content_type=content_type,
-                        source_device_name=source_device_name,
+                        content=data.get("content", ""),
+                        content_type=data.get("content_type", "text"),
+                        source_device_name=data.get("source_device_name"),
                     )
-                    saved = await create_clipboard_item(db, user, req)
+                except ValidationError as exc:
+                    first = exc.errors()[0]["msg"] if exc.errors() else "Invalid clipboard item"
+                    await _send(websocket, "error", {"message": str(first).removeprefix("Value error, ")})
+                    continue
 
-                    # Broadcast to all of the user's other connected devices
-                    await manager.send_to_user(
-                        user_id,
-                        {
-                            "event": "clipboard_updated",
-                            "data": {
-                                "id": saved.id,
-                                "content": saved.content,
-                                "content_type": saved.content_type,
-                                "source_device_name": source_device_name,
-                                "created_at": saved.created_at.isoformat(),
-                            },
-                        },
-                    )
-                except Exception as exc:
-                    await websocket.send_text(
-                        json.dumps({"event": "error", "data": {"message": str(exc)}})
-                    )
+                try:
+                    payload = await run_in_threadpool(_save_item, user_id, req)
+                except Exception:
+                    # Never echo internal errors to the client.
+                    logger.exception("WebSocket clipboard_update failed")
+                    await _send(websocket, "error", {"message": "Could not save clipboard item"})
+                    continue
+
+                await manager.send_to_user(user_id, {"event": "clipboard_updated", "data": payload})
 
             # ── sync_request ─────────────────────────────────────────────────
             elif event == "sync_request":
                 last_sync_raw = data.get("last_sync_timestamp")
                 try:
-                    last_sync = (
-                        datetime.fromisoformat(last_sync_raw)
-                        if last_sync_raw
-                        else datetime.utcfromtimestamp(0)
-                    )
+                    last_sync = ensure_utc(datetime.fromisoformat(last_sync_raw)) if last_sync_raw else _EPOCH
                 except (ValueError, TypeError):
-                    last_sync = datetime.utcfromtimestamp(0)
+                    last_sync = _EPOCH
 
-                items = (
-                    db.query(ClipboardItem)
-                    .filter(
-                        ClipboardItem.user_id == user.id,
-                        ClipboardItem.updated_at > last_sync,
-                        ClipboardItem.is_deleted == False,  # noqa: E712
-                    )
-                    .order_by(ClipboardItem.updated_at.asc())
-                    .limit(100)
-                    .all()
-                )
-
-                sync_items = [
-                    {
-                        "id": str(i.id),
-                        "content": i.content,
-                        "content_type": i.content_type,
-                        "created_at": i.created_at.isoformat(),
-                        "updated_at": i.updated_at.isoformat(),
-                    }
-                    for i in items
-                ]
-
-                await websocket.send_text(
-                    json.dumps({
-                        "event": "sync_response",
-                        "data": {
-                            "items": sync_items,
-                            "sync_timestamp": datetime.utcnow().isoformat(),
-                        },
-                    })
-                )
+                sync_timestamp = utcnow()
+                items = await run_in_threadpool(_items_since, user_id, last_sync)
+                await _send(websocket, "sync_response", {
+                    "items": items,
+                    "sync_timestamp": sync_timestamp.isoformat(),
+                })
 
             # ── unknown event ─────────────────────────────────────────────────
             else:
-                await websocket.send_text(
-                    json.dumps({
-                        "event": "error",
-                        "data": {"message": f"Unknown event type: '{event}'"},
-                    })
-                )
+                await _send(websocket, "error", {"message": f"Unknown event type: '{event}'"})
 
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError):
+        # RuntimeError: the socket was closed server-side (session revoked).
+        pass
+    finally:
         manager.disconnect(websocket, user_id)
+        await manager.broadcast_device_count(user_id)

@@ -18,7 +18,7 @@ router = APIRouter(prefix="/sync", tags=["sync"])
 
 
 @router.get("/status", response_model=SyncStatusResponse)
-async def get_sync_status(
+def get_sync_status(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -28,11 +28,11 @@ async def get_sync_status(
     - Count of pending sync events
     - List of registered devices with online/offline status
     """
-    return await sync_service.get_sync_status(db, current_user)
+    return sync_service.get_sync_status(db, current_user)
 
 
 @router.post("/trigger", response_model=SyncTriggerResponse)
-async def trigger_sync(
+def trigger_sync(
     req: SyncTriggerRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -41,4 +41,4 @@ async def trigger_sync(
     Compute and return all clipboard items that changed after last_sync_timestamp.
     The calling device uses this delta to bring itself up to date.
     """
-    return await sync_service.trigger_sync(db, current_user, req)
+    return sync_service.trigger_sync(db, current_user, req)

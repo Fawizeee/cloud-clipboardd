@@ -22,14 +22,13 @@ import sys
 # Add the root directory of the project to sys.path so we can import from db
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from db.models.base import Base
+from db.models import Base  # importing the package registers every model
 from db.session import DATABASE_URL
 
-# Import all models so their tables are registered in Base.metadata
-from db.models import user, clipboard, device, folder, shared_item, sync_event  # noqa: F401
-
-# Set the SQLAlchemy URL from our application's configuration
-config.set_main_option("sqlalchemy.url", DATABASE_URL)
+# Set the SQLAlchemy URL from our application's configuration.
+# "%" must be doubled: ConfigParser treats it as interpolation syntax, and
+# URL-encoded passwords contain it.
+config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 
 target_metadata = Base.metadata
 # other values from the config, defined by the needs of env.py,

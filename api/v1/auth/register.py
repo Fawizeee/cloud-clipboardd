@@ -1,60 +1,78 @@
-#register api
-from fastapi import APIRouter, Request, Depends, HTTPException
+"""
+Registration Route
+==================
+POST /api/v1/auth/register — create a new user account
+"""
+from datetime import timedelta
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from schemas.user import UserRegisterRequest, UserResponse
-from db.session import get_db
+
+from core.config import settings
+from core.datetime_utils import utcnow
+from core.security import generate_verification_token, hash_password, one_time_token_digest
 from db.models.user import User
-from core.security import hash_password, create_access_token, create_refresh_token, generate_verification_token
+from db.session import get_db
+from schemas.user import UserRegisterRequest, UserResponse
+from services.auth_service import build_user_response, create_session, get_user_by_email
+from services.email_service import send_verification_email
 
-router = APIRouter(prefix="/register", tags=["register"])
+router = APIRouter(prefix="/register", tags=["auth"])
 
-@router.post("",response_model=UserResponse)
-async def register(request: Request, db: Session = Depends(get_db)):
-    new_user = UserRegisterRequest.model_validate(await request.json())
 
-        #check if user already exists
+@router.post("", response_model=UserResponse)
+def register(
+    body: UserRegisterRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """
+    Register a new user account.
 
-    existing = db.query(User).filter(User.email == new_user.email).first()
-    if existing:
-        raise HTTPException(status_code=400,detail="User already exists")
+    Password strength is validated by the Pydantic schema (min 8 chars,
+    at least one letter and one digit).
 
-    #hashing the password
-    verification_token = generate_verification_token()
-    new_user.password = hash_password(new_user.password)
+    If AUTO_ACTIVATE_USERS is True (dev mode), the account is immediately
+    active and a session is returned. Otherwise a verification code is
+    emailed, ``is_verified`` is false and ``token``/``refresh_token`` are
+    null: the client must call /auth/verify and then /auth/login.
+    """
+    if get_user_by_email(db, body.email, include_deleted=True):
+        raise HTTPException(status_code=400, detail="User already exists")
 
-    #create user
-    user_record = User(
-        email=new_user.email,
-        password=new_user.password,
-        first_name=new_user.first_name,
-        last_name=new_user.last_name,
-        verification_token=verification_token,
+    verification_code = generate_verification_token()
+    auto_activate = settings.AUTO_ACTIVATE_USERS
+
+    user = User(
+        email=body.email,
+        password=hash_password(body.password),
+        first_name=body.first_name.strip(),
+        last_name=body.last_name.strip(),
+        verification_token=None if auto_activate else one_time_token_digest("verify", verification_code),
+        verification_token_expires_at=(
+            None if auto_activate
+            else utcnow() + timedelta(minutes=settings.VERIFICATION_CODE_EXPIRE_MINUTES)
+        ),
+        is_active=auto_activate,
+        is_verified=auto_activate,
     )
-    db.add(user_record)
-    db.commit()
-    db.refresh(user_record)
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Lost a race with a concurrent registration for the same email.
+        db.rollback()
+        raise HTTPException(status_code=400, detail="User already exists")
+    db.refresh(user)
 
-    # Generate JWT tokens — store the user's UUID in the sub claim
-    # so protected endpoints can identify the caller without needing user_id in the body
-    token = create_access_token({"sub": str(user_record.id)})
-    refresh_token = create_refresh_token({"sub": str(user_record.id)})
+    if not auto_activate:
+        background_tasks.add_task(
+            send_verification_email,
+            user.email, verification_code, settings.VERIFICATION_CODE_EXPIRE_MINUTES,
+        )
+        return build_user_response(user, None)
 
-    user_record.token = token
-    user_record.refresh_token = refresh_token
-
-    db.commit()
-    db.refresh(user_record)
-    
-    return UserResponse(
-        id=str(user_record.id),
-        username=user_record.email,
-        email=user_record.email,
-        token=token,
-        refresh_token=refresh_token,
-        needs_onboarding=user_record.needs_onboarding,
-        created_at=user_record.created_at,
-        updated_at=user_record.updated_at,
-    )
-
-
-    
+    tokens = create_session(db, user)
+    db.refresh(user)
+    return build_user_response(user, tokens)

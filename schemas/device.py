@@ -1,16 +1,16 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional
 from datetime import datetime
 
 
 class DeviceRegisterRequest(BaseModel):
-    device_name: str
-    device_type: str        # mobile, desktop, web
-    platform: str           # ios, android, windows, linux, macos, web
-    os_version: Optional[str] = None
-    app_version: Optional[str] = None
-    device_token: Optional[str] = None   # push notification token
-    public_key: Optional[str] = None     # E2E encryption public key
+    device_name: str = Field(..., min_length=1, max_length=255)
+    device_type: str = Field(..., min_length=1, max_length=50)   # mobile, desktop, web
+    platform: str = Field(..., max_length=20)   # ios, android, windows, linux, macos, web
+    os_version: Optional[str] = Field(None, max_length=100)
+    app_version: Optional[str] = Field(None, max_length=50)
+    device_token: Optional[str] = Field(None, max_length=500)   # push notification token
+    public_key: Optional[str] = Field(None, max_length=8192)    # E2E encryption public key
 
 
 class DeviceResponse(BaseModel):
@@ -24,8 +24,7 @@ class DeviceResponse(BaseModel):
     is_active: bool = True
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class DeviceStatusResponse(BaseModel):

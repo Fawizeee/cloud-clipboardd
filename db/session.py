@@ -1,52 +1,62 @@
-from sqlalchemy import create_engine
-from db.models.base import Base  # single shared Base for all models
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import QueuePool
-import os
-from dotenv import load_dotenv
-load_dotenv()
-# from app.core.config import settings
-#get database api from .env file
-#get db url from env
-DATABASE_URL = os.getenv("DATABASE_URL")
-print(DATABASE_URL)
-# Create database engine with connection pooling
-engine = create_engine(
-    DATABASE_URL,
-    # Connection health checks 
-    pool_pre_ping= True,
-    echo=False,
-    
-    # Connection pool optimization
-    # Optimized for remote databases (Supabase cloud)
-    poolclass=QueuePool,
-    pool_size=10,              # Reduced for remote DB (maintains fewer idle connections)
-    max_overflow=20,           # Allow 20 extra under load (total 30)
-    pool_timeout=10,           # Reduced timeout (fail faster if pool exhausted)
-    pool_recycle=1800,         # Recycle connections every 30 minutes (more frequent for remote)
-    # Connection arguments for psycopg2 (PostgreSQL driver)
-    connect_args={
-        "connect_timeout": 5,  # Connection timeout in seconds
-        "options": "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=5"
-    },
-    
-    # Query optimization
-    execution_options={
-        "compiled_cache_size": 500  # Cache 500 compiled queries
-    }
-)
+from contextlib import contextmanager
 
-# Create SessionLocal class
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from core.config import settings
+from db.models.base import Base  # noqa: F401 — single shared Base for all models
+
+# NOTE: never print/log DATABASE_URL — it contains the DB credentials.
+DATABASE_URL = settings.database_url
+
+is_sqlite = DATABASE_URL.startswith("sqlite")
+
+engine_kwargs: dict = {"pool_pre_ping": True, "echo": False}
+
+if is_sqlite:
+    engine_kwargs["connect_args"] = {"check_same_thread": False}
+    if DATABASE_URL in ("sqlite://", "sqlite:///:memory:"):
+        # An in-memory database only exists on one connection, so share it.
+        engine_kwargs["poolclass"] = StaticPool
+else:
+    engine_kwargs.update({
+        "pool_size": settings.DB_POOL_SIZE,
+        "max_overflow": settings.DB_MAX_OVERFLOW,
+        "pool_timeout": 10,
+        "pool_recycle": 1800,
+        "connect_args": {
+            "connect_timeout": 5,
+            "options": "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=5",
+        },
+    })
+
+engine = create_engine(DATABASE_URL, **engine_kwargs)
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-# Base is imported from db.models.base (single source of truth)
 
-
-# Dependency: yields a DB session per request, then closes it
 def get_db():
+    """FastAPI dependency: yields a DB session per request, then closes it."""
     db = SessionLocal()
     try:
         yield db
     finally:
         db.close()
 
+
+@contextmanager
+def session_scope():
+    """
+    Short-lived session for code that runs outside a request (WebSocket
+    messages, background work). Always closed, so a long-lived connection
+    never pins a pooled DB connection.
+    """
+    db = SessionLocal()
+    try:
+        yield db
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()

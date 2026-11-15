@@ -150,3 +150,10 @@ cython_debug/
 *.swp
 *.swo
 *~
+
+# Local SQLite databases
+*.db
+*.sqlite3
+
+# Tooling caches
+.ruff_cache/

@@ -1,8 +1,8 @@
 from db.models.base import Base
-from sqlalchemy import Column, String, DateTime, ForeignKey, Enum
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Column, ForeignKey, Enum
+from sqlalchemy import Uuid as UUID
 import uuid
-from datetime import datetime
+from core.datetime_utils import UTCDateTime, utcnow
 
 
 class SharedItem(Base):
@@ -28,7 +28,13 @@ class SharedItem(Base):
     shared_with_user_id = Column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,  # Now nullable, since it can be shared with a team instead
+        index=True,
+    )
+    shared_with_team_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("teams.id", ondelete="CASCADE"),
+        nullable=True,
         index=True,
     )
     permission = Column(
@@ -36,5 +42,5 @@ class SharedItem(Base):
         default="read",
         nullable=False,
     )
-    expires_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(UTCDateTime, nullable=True)
+    created_at = Column(UTCDateTime, default=utcnow)

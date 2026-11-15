@@ -1,8 +1,8 @@
 from db.models.base import Base
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, Enum
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Column, String, Boolean, ForeignKey, Enum
+from sqlalchemy import Uuid as UUID
 import uuid
-from datetime import datetime
+from core.datetime_utils import UTCDateTime, utcnow
 
 
 class Device(Base):
@@ -21,11 +21,11 @@ class Device(Base):
     device_token = Column(String(500), nullable=True)  # for push notifications
     public_key = Column(String, nullable=True)          # for end-to-end encryption
 
-    last_login = Column(DateTime, nullable=True)
-    last_seen = Column(DateTime, default=datetime.utcnow)
+    last_login = Column(UTCDateTime, nullable=True)
+    last_seen = Column(UTCDateTime, default=utcnow)
 
     is_active = Column(Boolean, default=True)
     is_deleted = Column(Boolean, default=False)
 
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)

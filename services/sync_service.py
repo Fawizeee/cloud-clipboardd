@@ -6,29 +6,33 @@ Provides sync-status queries and delta computation for device synchronisation.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
 import uuid
+from datetime import timedelta
+from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from core.datetime_utils import ensure_utc, utcnow
 from db.models.clipboard import ClipboardItem
 from db.models.device import Device
 from db.models.sync_event import SyncEvent
 from db.models.user import User
+from schemas.device import DeviceStatusResponse
 from schemas.sync import (
+    SyncItem,
     SyncStatusResponse,
     SyncTriggerRequest,
     SyncTriggerResponse,
-    SyncItem,
 )
-from schemas.device import DeviceStatusResponse
-
 
 # A device is considered "online" if seen within the last 5 minutes
 ONLINE_THRESHOLD_MINUTES = 5
 
+# Hard cap per sync batch
+SYNC_BATCH_LIMIT = 200
 
-async def get_sync_status(db: Session, current_user: User) -> SyncStatusResponse:
+
+def get_sync_status(db: Session, current_user: User) -> SyncStatusResponse:
     # Pending sync events (not yet delivered to all targets)
     pending_count = (
         db.query(SyncEvent)
@@ -65,7 +69,7 @@ async def get_sync_status(db: Session, current_user: User) -> SyncStatusResponse
         .all()
     )
 
-    threshold = datetime.utcnow() - timedelta(minutes=ONLINE_THRESHOLD_MINUTES)
+    threshold = utcnow() - timedelta(minutes=ONLINE_THRESHOLD_MINUTES)
     device_statuses = [
         DeviceStatusResponse(
             id=str(d.id),
@@ -84,60 +88,77 @@ async def get_sync_status(db: Session, current_user: User) -> SyncStatusResponse
     )
 
 
-async def trigger_sync(
+def trigger_sync(
     db: Session,
     current_user: User,
     req: SyncTriggerRequest,
 ) -> SyncTriggerResponse:
     """
-    Return all clipboard items created or modified after the last_sync_timestamp
-    for this user, so the requesting device can catch up.
+    Return all clipboard items created, modified or deleted after
+    ``last_sync_timestamp`` for this user, so the requesting device can catch up.
     """
+    # Taken *before* the query: anything written while we are reading is then
+    # picked up by the next sync instead of falling into a gap.
+    sync_timestamp = utcnow()
+    since = ensure_utc(req.last_sync_timestamp)
+
     items = (
         db.query(ClipboardItem)
         .filter(
             ClipboardItem.user_id == current_user.id,
-            ClipboardItem.updated_at > req.last_sync_timestamp,
+            ClipboardItem.updated_at > since,
         )
         .order_by(ClipboardItem.updated_at.asc())
-        .limit(200)  # hard cap per sync batch
+        .limit(SYNC_BATCH_LIMIT)
         .all()
     )
 
     sync_items: list[SyncItem] = []
     for item in items:
-        action = "delete" if item.is_deleted else "create"
+        expired = item.expires_at is not None and item.expires_at <= sync_timestamp
+        if item.is_deleted or expired:
+            action = "delete"
+        elif item.created_at > since:
+            action = "create"
+        else:
+            action = "update"
         sync_items.append(
             SyncItem(
                 id=str(item.id),
                 action=action,
                 content_type=item.content_type,
-                content=None if item.is_deleted else item.content,
+                content=None if action == "delete" else item.content,
                 created_at=item.created_at,
             )
         )
 
-    # Mark a new sync event as completed
+    # A full batch means there is more to fetch: hand back the timestamp of
+    # the last item so the client continues from there on its next call.
+    if len(items) == SYNC_BATCH_LIMIT:
+        sync_timestamp = items[-1].updated_at
+
     sync_event = SyncEvent(
         user_id=current_user.id,
-        source_device_id=req.device_id if _is_valid_uuid(req.device_id) else None,
+        source_device_id=_owned_device_id(db, current_user, req.device_id),
         event_type="sync",
         status="completed",
-        processed_at=datetime.utcnow(),
+        processed_at=utcnow(),
     )
     db.add(sync_event)
     db.commit()
 
     return SyncTriggerResponse(
-        sync_id=str(uuid.uuid4()),
+        sync_id=str(sync_event.id),
         items_to_sync=sync_items,
-        sync_timestamp=datetime.utcnow(),
+        sync_timestamp=sync_timestamp,
     )
 
 
-def _is_valid_uuid(value: str) -> bool:
+def _owned_device_id(db: Session, user: User, value: str) -> Optional[uuid.UUID]:
+    """The device id, if it is a registered device of this user; otherwise None."""
     try:
-        uuid.UUID(value)
-        return True
-    except (ValueError, AttributeError):
-        return False
+        device_id = uuid.UUID(str(value))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    owned = db.query(Device.id).filter(Device.id == device_id, Device.user_id == user.id).first()
+    return device_id if owned else None

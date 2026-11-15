@@ -1,8 +1,8 @@
 from db.models.base import Base
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Enum, Text
-from sqlalchemy.dialects.postgresql import UUID, ARRAY
+from sqlalchemy import Column, Integer, ForeignKey, Enum, Text
+from sqlalchemy import Uuid as UUID, JSON
 import uuid
-from datetime import datetime
+from core.datetime_utils import UTCDateTime, utcnow
 
 
 class SyncEvent(Base):
@@ -21,8 +21,8 @@ class SyncEvent(Base):
     )
     source_device_id = Column(UUID(as_uuid=True), ForeignKey("devices.id"), nullable=True)
 
-    # Target device IDs as a PostgreSQL UUID array
-    target_device_ids = Column(ARRAY(UUID(as_uuid=True)), nullable=True)
+    # Target device IDs as JSON for SQLite compatibility
+    target_device_ids = Column(JSON, nullable=True)
 
     event_type = Column(
         Enum("create", "update", "delete", "sync", name="sync_event_type_enum"),
@@ -37,6 +37,6 @@ class SyncEvent(Base):
     error_message = Column(Text, nullable=True)
     retry_count = Column(Integer, default=0)
 
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
-    processed_at = Column(DateTime, nullable=True)
-    expires_at = Column(DateTime, nullable=True)
+    created_at = Column(UTCDateTime, default=utcnow, index=True)
+    processed_at = Column(UTCDateTime, nullable=True)
+    expires_at = Column(UTCDateTime, nullable=True)

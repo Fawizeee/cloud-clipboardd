@@ -1,47 +1,40 @@
 """
 Token Refresh Route
 ===================
-POST /api/v1/auth/refresh  — exchange a valid refresh token for a new access token
+POST /api/v1/auth/refresh  — exchange a valid refresh token for a new token pair
 """
 
-from fastapi import APIRouter, HTTPException, status
-from core.security import decode_token, create_access_token
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
 from core.config import settings
+from db.session import get_db
 from schemas.user import TokenRefreshRequest, TokenRefreshResponse
+from services.auth_service import rotate_refresh_token
 
 router = APIRouter(prefix="/refresh", tags=["auth"])
 
 
 @router.post("", response_model=TokenRefreshResponse)
-async def refresh_access_token(body: TokenRefreshRequest):
+def refresh_access_token(body: TokenRefreshRequest, db: Session = Depends(get_db)):
     """
-    Validate a refresh token and issue a new short-lived access token.
+    Validate a refresh token and issue a new access token **and a new refresh
+    token**.
 
-    The refresh token must have type == 'refresh' in its payload.
+    Refresh tokens are single-use: the one sent here stops working and the
+    client must store the one returned. Re-using an old refresh token revokes
+    the whole session, which limits the damage of a stolen token.
     """
-    payload = decode_token(body.refresh_token)
-
-    if payload is None:
+    tokens = rotate_refresh_token(db, body.refresh_token)
+    if tokens is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired refresh token",
+            detail="Invalid, expired or revoked refresh token. Please log in again.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if payload.get("type") != "refresh":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token type mismatch. Expected a refresh token.",
-        )
-
-    user_id: str | None = payload.get("sub")
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Refresh token payload is missing the user identity.",
-        )
-
-    new_access_token = create_access_token({"sub": user_id})
-    expires_in = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60  # convert to seconds
-
-    return TokenRefreshResponse(access_token=new_access_token, expires_in=expires_in)
+    return TokenRefreshResponse(
+        access_token=tokens.access_token,
+        refresh_token=tokens.refresh_token,
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    )

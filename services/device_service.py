@@ -6,12 +6,13 @@ Business logic for registering, listing, and removing user devices.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import List
+from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from core.datetime_utils import utcnow
 from db.models.device import Device
 from db.models.user import User
 from schemas.device import DeviceRegisterRequest, DeviceResponse
@@ -19,14 +20,14 @@ from schemas.device import DeviceRegisterRequest, DeviceResponse
 VALID_PLATFORMS = {"ios", "android", "windows", "linux", "macos", "web"}
 
 
-async def register_device(
+def register_device(
     db: Session,
     current_user: User,
     req: DeviceRegisterRequest,
 ) -> DeviceResponse:
     if req.platform not in VALID_PLATFORMS:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail=f"Invalid platform. Must be one of: {', '.join(sorted(VALID_PLATFORMS))}",
         )
 
@@ -44,7 +45,7 @@ async def register_device(
 
     if existing:
         # Update last-seen and token
-        existing.last_seen = datetime.utcnow()
+        existing.last_seen = utcnow()
         if req.device_token:
             existing.device_token = req.device_token
         if req.app_version:
@@ -72,7 +73,7 @@ async def register_device(
         app_version=req.app_version,
         device_token=req.device_token,
         public_key=req.public_key,
-        last_seen=datetime.utcnow(),
+        last_seen=utcnow(),
         is_active=True,
     )
     db.add(device)
@@ -92,7 +93,7 @@ async def register_device(
     )
 
 
-async def list_devices(db: Session, current_user: User) -> List[DeviceResponse]:
+def list_devices(db: Session, current_user: User) -> List[DeviceResponse]:
     devices = (
         db.query(Device)
         .filter(
@@ -118,7 +119,7 @@ async def list_devices(db: Session, current_user: User) -> List[DeviceResponse]:
     ]
 
 
-async def remove_device(db: Session, current_user: User, device_id: str) -> dict:
+def remove_device(db: Session, current_user: User, device_id: UUID) -> dict:
     device = (
         db.query(Device)
         .filter(
@@ -135,3 +136,23 @@ async def remove_device(db: Session, current_user: User, device_id: str) -> dict
     device.is_active = False
     db.commit()
     return {"message": "Device removed successfully"}
+
+
+def heartbeat(db: Session, current_user: User, device_id: UUID) -> dict:
+    """Update the device's last_seen timestamp to mark it as online."""
+    device = (
+        db.query(Device)
+        .filter(
+            Device.id == device_id,
+            Device.user_id == current_user.id,
+            Device.is_deleted == False,  # noqa: E712
+        )
+        .first()
+    )
+    if not device:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+
+    device.last_seen = utcnow()
+    db.commit()
+    return {"message": "Heartbeat received", "last_seen": device.last_seen.isoformat()}
+

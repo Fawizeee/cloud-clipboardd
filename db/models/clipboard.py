@@ -1,9 +1,8 @@
 from db.models.base import Base
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, Enum, Integer, BigInteger, Text
-from sqlalchemy.dialects.postgresql import UUID, JSONB
-from sqlalchemy.orm import Session
+from sqlalchemy import Column, String, Boolean, ForeignKey, Enum, Integer, BigInteger, Text
+from sqlalchemy import Uuid as UUID, JSON
 import uuid
-from datetime import datetime
+from core.datetime_utils import UTCDateTime, utcnow
 import hashlib
 
 
@@ -37,7 +36,7 @@ class ClipboardItem(Base):
     folder_id = Column(UUID(as_uuid=True), ForeignKey("folders.id"), nullable=True)
 
     # Extra metadata (source app, format, etc.)
-    metadata_ = Column("metadata", JSONB, nullable=True)
+    metadata_ = Column("metadata", JSON, nullable=True)
 
     # Flags
     is_favorite = Column(Boolean, default=False)
@@ -47,13 +46,13 @@ class ClipboardItem(Base):
 
     # Engagement
     access_count = Column(Integer, default=0)
-    last_accessed = Column(DateTime, nullable=True)
+    last_accessed = Column(UTCDateTime, nullable=True)
 
     # Timestamps
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-    expires_at = Column(DateTime, nullable=True)
-    deleted_at = Column(DateTime, nullable=True)
+    created_at = Column(UTCDateTime, default=utcnow, index=True)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
+    expires_at = Column(UTCDateTime, nullable=True)
+    deleted_at = Column(UTCDateTime, nullable=True)
 
     # ------------------------------------------------------------------ helpers
 
@@ -66,51 +65,3 @@ class ClipboardItem(Base):
     def make_preview(content: str) -> str:
         """Return first 200 characters of content as a preview."""
         return content[:200]
-
-    # ------------------------------------------------------------------ queries
-
-    @staticmethod
-    async def get_by_user_id(
-        db: Session,
-        user_id: str,
-        page: int = 1,
-        limit: int = 20,
-        sort_order: str = "desc",
-        content_type: str | None = None,
-        folder_id: str | None = None,
-    ):
-        offset = (page - 1) * limit
-        query = db.query(ClipboardItem).filter(
-            ClipboardItem.user_id == user_id,
-            ClipboardItem.is_deleted == False,  # noqa: E712
-        )
-        if content_type:
-            query = query.filter(ClipboardItem.content_type == content_type)
-        if folder_id:
-            query = query.filter(ClipboardItem.folder_id == folder_id)
-        if sort_order.lower() == "asc":
-            query = query.order_by(ClipboardItem.created_at.asc())
-        else:
-            query = query.order_by(ClipboardItem.created_at.desc())
-        return query.offset(offset).limit(limit).all()
-
-    @staticmethod
-    async def count_by_user_id(
-        db: Session,
-        user_id: str,
-        content_type: str | None = None,
-        folder_id: str | None = None,
-    ) -> int:
-        query = db.query(ClipboardItem).filter(
-            ClipboardItem.user_id == user_id,
-            ClipboardItem.is_deleted == False,  # noqa: E712
-        )
-        if content_type:
-            query = query.filter(ClipboardItem.content_type == content_type)
-        if folder_id:
-            query = query.filter(ClipboardItem.folder_id == folder_id)
-        return query.count()
-
-    @staticmethod
-    def validate_content_type(content_type: str) -> bool:
-        return content_type in ["text", "image", "file", "url", "code", "email"]

@@ -1,8 +1,8 @@
 from db.models.base import Base
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Column, String, Integer, ForeignKey, Text
+from sqlalchemy import Uuid as UUID
 import uuid
-from datetime import datetime
+from core.datetime_utils import UTCDateTime, utcnow
 
 
 class Folder(Base):
@@ -21,5 +21,5 @@ class Folder(Base):
     parent_id = Column(UUID(as_uuid=True), ForeignKey("folders.id"), nullable=True)
     sort_order = Column(Integer, default=0)
 
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
