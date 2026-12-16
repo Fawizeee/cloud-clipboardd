@@ -8,6 +8,7 @@ from api.v1.auth.verify import router as verify_router
 from api.v1.auth.logout import router as logout_router
 from api.v1.auth.change_password import router as change_password_router
 from api.v1.auth.profile import router as profile_router
+from api.v1.auth.social import router as social_router
 from api.v1.clipboard.routes import router as clipboard_router
 from api.v1.sync.routes import router as sync_router
 from api.v1.device.routes import router as device_router
@@ -26,6 +27,7 @@ router.include_router(verify_router, prefix="/auth")
 router.include_router(logout_router, prefix="/auth")
 router.include_router(change_password_router, prefix="/auth")
 router.include_router(profile_router, prefix="/auth")
+router.include_router(social_router, prefix="/auth")
 
 # Feature routes
 router.include_router(clipboard_router)

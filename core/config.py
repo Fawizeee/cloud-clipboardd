@@ -72,7 +72,24 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: str = "no-reply@cloudclipboard.app"
     SMTP_FROM_NAME: str = "Cloud Clipboard"
 
+    # Social sign-in. Comma-separated lists of the OAuth client IDs whose ID
+    # tokens are accepted (the token's `aud` claim must be one of them).
+    # Google: the Web client ID (what the mobile SDK puts in `aud`), plus the
+    # iOS/Android client IDs if they are used directly.
+    # Apple: the iOS bundle identifier (and a Services ID for web, if any).
+    # Leave empty to turn that provider off.
+    GOOGLE_CLIENT_IDS: str = ""
+    APPLE_CLIENT_IDS: str = ""
+
     model_config = {"env_file": ".env", "extra": "ignore"}
+
+    @property
+    def google_client_ids(self) -> List[str]:
+        return [c.strip() for c in self.GOOGLE_CLIENT_IDS.split(",") if c.strip()]
+
+    @property
+    def apple_client_ids(self) -> List[str]:
+        return [c.strip() for c in self.APPLE_CLIENT_IDS.split(",") if c.strip()]
 
     @property
     def cors_origins_list(self) -> List[str]:

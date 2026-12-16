@@ -73,3 +73,28 @@ def join_team(
     Join a team using its invite token.
     """
     return TeamService.join_team_by_token(db, token, current_user)
+
+
+@router.delete("/{team_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_team_member(
+    team_id: UUID,
+    user_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Remove a member from the team. Pass your own user id to leave the team.
+    """
+    TeamService.remove_member(db, team_id, user_id, current_user)
+
+
+@router.delete("/{team_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_team(
+    team_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Delete the team and everything shared with it. Owner only.
+    """
+    TeamService.delete_team(db, team_id, current_user)

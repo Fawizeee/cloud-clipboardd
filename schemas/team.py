@@ -15,6 +15,9 @@ class TeamResponse(TeamBase):
     invite_token: str
     created_at: datetime
     updated_at: datetime
+    # Filled in per request: the caller's role and the team's size.
+    role: Optional[str] = None
+    member_count: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -30,8 +33,9 @@ class TeamMemberResponse(TeamMemberBase):
     user_id: UUID
     joined_at: datetime
 
-    # Optional field for the frontend to show who they are
+    # Optional fields for the frontend to show who they are
     user_email: Optional[str] = None
+    user_name: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

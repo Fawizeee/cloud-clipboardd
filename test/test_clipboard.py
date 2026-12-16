@@ -253,6 +253,45 @@ class TestDelete:
         assert second["id"] != first["id"]
 
 
+class TestClearAll:
+    def test_clear_all_soft_deletes_every_item(self, client, db_session):
+        headers = get_auth_headers(client)
+        for text in ("one", "two", "three"):
+            save_item(client, headers, text)
+
+        resp = client.delete(f"{API}/clipboard/personal", headers=headers)
+        assert resp.status_code == 200
+        assert resp.json()["deleted"] == 3
+        assert _list(client, headers)["items"] == []
+        assert all(row.is_deleted and row.deleted_at for row in db_session.query(ClipboardItem).all())
+
+    def test_clear_all_with_nothing_to_clear(self, client):
+        headers = get_auth_headers(client)
+        resp = client.delete(f"{API}/clipboard/personal", headers=headers)
+        assert resp.status_code == 200
+        assert resp.json()["deleted"] == 0
+
+    def test_clear_all_only_touches_the_callers_items(self, client):
+        alice = get_auth_headers(client, "alice@example.com")
+        bob = get_auth_headers(client, "bob@example.com")
+        save_item(client, alice, "alice keeps this")
+        save_item(client, bob, "bob clears this")
+
+        client.delete(f"{API}/clipboard/personal", headers=bob)
+        assert [i["content"] for i in _list(client, alice)["items"]] == ["alice keeps this"]
+        assert _list(client, bob)["items"] == []
+
+    def test_clear_all_requires_a_token(self, client):
+        assert client.delete(f"{API}/clipboard/personal").status_code == 401
+
+    def test_copying_again_after_clear_all_works(self, client):
+        headers = get_auth_headers(client)
+        save_item(client, headers, "again")
+        client.delete(f"{API}/clipboard/personal", headers=headers)
+        save_item(client, headers, "again")
+        assert [i["content"] for i in _list(client, headers)["items"]] == ["again"]
+
+
 class TestIsolation:
     def test_users_cannot_see_or_modify_each_others_items(self, client):
         alice = get_auth_headers(client, "alice@example.com")

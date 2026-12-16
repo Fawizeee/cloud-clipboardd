@@ -32,6 +32,7 @@ from schemas.clipboard import (
     UpdateClipboardRequest,
 )
 from services import clipboard_service
+from services.team_service import TeamService
 
 router = APIRouter(prefix="/clipboard", tags=["clipboard"])
 
@@ -86,6 +87,26 @@ def get_clipboard(
         db, current_user, page=page, limit=limit,
         sort_order=sort_order, content_type=content_type, folder_id=folder_id,
     )
+
+
+@router.delete("/personal")
+def clear_clipboard(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete all of the authenticated user's clipboard items at once.
+
+    Items other users shared with them are not affected. Connected devices
+    receive a `clipboard_cleared` event.
+    """
+    result = clipboard_service.clear_clipboard_items(db, current_user)
+    background_tasks.add_task(
+        manager.send_to_user,
+        str(current_user.id),
+        {"event": "clipboard_cleared", "data": {}},
+    )
+    return result
 
 
 @router.get("/personal/search", response_model=PaginatedClipboardResponse)
@@ -159,6 +180,7 @@ def get_team_clipboard(
 @router.post("/team/share")
 def share_clipboard_item(
     req: ShareClipboardRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -168,7 +190,19 @@ def share_clipboard_item(
     - Provide `share_with_group` (team name) to share with a group you are a member of
       (appears in the team clipboard).
     """
-    return clipboard_service.share_clipboard_item(db, current_user, req)
+    result = clipboard_service.share_clipboard_item(db, current_user, req)
+    if req.share_with_group:
+        # Tell the team's other members to refresh their team feed.
+        others = [
+            uid for uid in TeamService.member_user_ids(db, req.share_with_group)
+            if uid != str(current_user.id)
+        ]
+        background_tasks.add_task(
+            manager.send_to_users,
+            others,
+            {"event": "team_item_shared", "data": {"team": req.share_with_group}},
+        )
+    return result
 
 
 # ── File upload ───────────────────────────────────────────────────────────────

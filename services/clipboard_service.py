@@ -424,6 +424,25 @@ def delete_clipboard_item(db: Session, current_user: User, item_id: UUID) -> dic
     return {"message": "Clipboard item deleted successfully"}
 
 
+def clear_clipboard_items(db: Session, current_user: User) -> dict:
+    """Soft-delete every live item the user owns. Items shared with them stay."""
+    now = utcnow()
+    deleted = (
+        db.query(ClipboardItem)
+        .filter(ClipboardItem.user_id == current_user.id, *_live_filters(now))
+        .update(
+            {
+                ClipboardItem.is_deleted: True,
+                ClipboardItem.deleted_at: now,
+                ClipboardItem.updated_at: now,
+            },
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    return {"message": "Clipboard cleared", "deleted": deleted}
+
+
 # ── share ─────────────────────────────────────────────────────────────────────
 
 def share_clipboard_item(
